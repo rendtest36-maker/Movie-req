@@ -4,13 +4,14 @@
   "main": "index.js",
   "scripts": { "start": "node index.js" },
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.18",
+    "@whiskeysockets/baileys": "^7.0.0-rc.11",
     "axios": "^1.7.7",
     "dotenv": "^16.4.5",
     "megajs": "^1.3.3",
     "pino": "^9.4.0",
     "qrcode-terminal": "^0.12.0"
-  },
+  }
+
   "overrides": {
     "@whiskeysockets/baileys": {
       "libsignal": "npm:@whiskeysockets/libsignal-node@^2.0.1"
