@@ -16,9 +16,11 @@ ENV NODE_ENV="production"
 # Throw-away build stage to reduce size of final image
 FROM base AS build
 
-# Install packages needed to build node modules (git is REQUIRED for baileys)
+# Install packages needed to build node modules
+# git is REQUIRED for baileys (libsignal-node is fetched from GitHub over git)
+# openssh-client is REQUIRED because libsignal-node is fetched via ssh://git@github.com/...
 RUN apt-get update -qq && \
-    apt-get install --no-install-recommends -y build-essential node-gyp pkg-config python-is-python3 git
+    apt-get install --no-install-recommends -y build-essential node-gyp pkg-config python-is-python3 git openssh-client
 
 # Install node modules
 COPY package.json ./
