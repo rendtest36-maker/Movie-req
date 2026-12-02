@@ -1,10 +1,8 @@
 'use strict';
 /**
- * Cmz Movie Bot - WhatsApp bot (Baileys) for distributing films.
+ * Cmz Movie Bot - WhatsApp bot (Baileys).
  * API: CineVibes (api.chamindu.site) -> CineSubz + SinhalaSub
- * Sections: 0 supervisor | 1 config+logging | 2 session (MEGA) | 3 API layer |
- *           4 helpers | 5 request flow + queue | 6 commands | 7 protection |
- *           8 schedulers | 9 connection
+ * Session formats supported: YASIYA-MD=<base64> | MEGA_SESSION#... | QR
  */
 require('dotenv').config();
 const fs = require('fs');
@@ -12,7 +10,7 @@ const path = require('path');
 process.env.TZ = process.env.TZ || 'Asia/Colombo';
 
 // ============================================================================
-// 0. SUPERVISOR - parent process restarts the bot if it ever exits/crashes.
+// 0. SUPERVISOR
 // ============================================================================
 if (!process.env.__CMZ_CHILD) {
   const { spawn } = require('child_process');
@@ -27,7 +25,7 @@ if (!process.env.__CMZ_CHILD) {
   };
   for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { stopping = true; if (child) child.kill(s); setTimeout(() => process.exit(0), 2000); });
   run();
-  return; // parent does nothing else
+  return;
 }
 
 const http = require('http');
@@ -40,7 +38,7 @@ const {
 } = require('@whiskeysockets/baileys');
 
 // ============================================================================
-// 1. CONFIG + LOGGING + ANTI-CRASH
+// 1. CONFIG + LOGGING
 // ============================================================================
 const OWNER = (process.env.OWNER_NUMBER || '94761021289').replace(/\D/g, '');
 const PREFIX = process.env.PREFIX || '!';
@@ -50,7 +48,7 @@ const TZ = process.env.TZ;
 const SESSION_DIR = path.join(db.DATA_DIR, 'session');
 const TMP_DIR = path.join(db.DATA_DIR, 'tmp');
 const START_TIME = Date.now();
-const SESSION_TTL = 5 * 60 * 1000; // user has 5 min to answer number prompts
+const SESSION_TTL = 5 * 60 * 1000;
 fs.mkdirSync(TMP_DIR, { recursive: true });
 
 const logErr = (where, e) => {
@@ -66,8 +64,7 @@ db.init();
 const S = () => db.settings;
 const apiKey = () => S().apiKey || process.env.API_KEY || '';
 
-// Seed the default collections once: CineSubz (with resolve) + SinhalaSub (direct links).
-// URL templates support {query} {slug} {url} {api_key}
+// Seed default collections once
 if (!db.getSites().length) {
   db.addSite({
     name: 'CineSubz',
@@ -84,26 +81,57 @@ if (!db.getSites().length) {
 }
 
 // ============================================================================
-// 2. SESSION - MEGA SESSION ID
+// 2. SESSION — YASIYA-MD= / MEGA_SESSION# / QR
 // ============================================================================
 async function prepareSession() {
   const sid = (process.env.SESSION_ID || '').trim();
-  if (!sid.startsWith('MEGA_SESSION#')) return false; // QR mode
-  if (fs.existsSync(path.join(SESSION_DIR, 'creds.json'))) return true; // already restored
-  try {
-    const { File } = require('megajs');
-    const file = File.fromURL('https://mega.nz/file/' + sid.replace('MEGA_SESSION#', ''));
-    await file.loadAttributes();
-    const buf = await file.downloadBuffer();
-    fs.mkdirSync(SESSION_DIR, { recursive: true });
-    fs.writeFileSync(path.join(SESSION_DIR, 'creds.json'), buf);
-    console.log('Session restored from MEGA (no QR needed).');
-    return true;
-  } catch (e) { logErr('MEGA download', e); console.log('Could not download session from MEGA -> falling back to QR.'); return false; }
+  if (!sid) { console.log('No SESSION_ID -> QR mode.'); return false; }
+
+  // --- Format 1: YASIYA-MD=<base64 creds JSON> ---
+  if (sid.startsWith('YASIYA-MD=')) {
+    try {
+      const b64 = sid.replace('YASIYA-MD=', '').trim();
+      const buf = Buffer.from(b64, 'base64');
+      JSON.parse(buf.toString('utf8')); // validate JSON
+      fs.mkdirSync(SESSION_DIR, { recursive: true });
+      fs.writeFileSync(path.join(SESSION_DIR, 'creds.json'), buf);
+      console.log('Session restored from YASIYA-MD base64.');
+      return true;
+    } catch (e) {
+      logErr('YASIYA-MD parse', e);
+      console.log('YASIYA-MD session is invalid -> falling back to QR.');
+      return false;
+    }
+  }
+
+  // --- Format 2: MEGA_SESSION#<id> ---
+  if (sid.startsWith('MEGA_SESSION#')) {
+    if (fs.existsSync(path.join(SESSION_DIR, 'creds.json'))) return true;
+    try {
+      const { File } = require('megajs');
+      const file = File.fromURL('https://mega.nz/file/' + sid.replace('MEGA_SESSION#', ''));
+      await file.loadAttributes();
+      const buf = await file.downloadBuffer();
+      fs.mkdirSync(SESSION_DIR, { recursive: true });
+      fs.writeFileSync(path.join(SESSION_DIR, 'creds.json'), buf);
+      console.log('Session restored from MEGA (no QR needed).');
+      return true;
+    } catch (e) {
+      logErr('MEGA download', e);
+      console.log('Could not download session from MEGA -> falling back to QR.');
+      return false;
+    }
+  }
+
+  console.log('Unknown SESSION_ID format -> QR mode.');
+  return false;
 }
+
 async function uploadSessionToMega() {
   try {
-    if (!process.env.MEGA_EMAIL || !process.env.MEGA_PASSWORD) { console.log('Set MEGA_EMAIL + MEGA_PASSWORD in .env to auto-upload the session.'); return; }
+    if (!process.env.MEGA_EMAIL || !process.env.MEGA_PASSWORD) {
+      console.log('Set MEGA_EMAIL + MEGA_PASSWORD in .env to auto-upload the session.'); return;
+    }
     const { Storage } = require('megajs');
     const buf = fs.readFileSync(path.join(SESSION_DIR, 'creds.json'));
     const storage = await new Storage({ email: process.env.MEGA_EMAIL, password: process.env.MEGA_PASSWORD, userAgent: 'Mozilla/5.0' }).ready;
@@ -111,13 +139,13 @@ async function uploadSessionToMega() {
     const link = await file.link();
     console.log('\n==================== MEGA SESSION ID ====================');
     console.log('MEGA_SESSION#' + link.replace('https://mega.nz/file/', ''));
-    console.log('Put this in .env as SESSION_ID=... (keep it SECRET, it is a login key)\n=========================================================\n');
+    console.log('Put this in .env as SESSION_ID=...\n=========================================================\n');
     try { storage.close(); } catch {}
   } catch (e) { logErr('MEGA upload', e); }
 }
 
 // ============================================================================
-// 3. API LAYER - CineVibes (CineSubz + SinhalaSub)
+// 3. API LAYER — CineVibes
 // ============================================================================
 const fill = (tpl, v) => {
   let u = tpl.replace('{api_key}', encodeURIComponent(apiKey()));
@@ -129,12 +157,10 @@ const http_get = async (url) => (await axios.get(url, { timeout: 25000 })).data;
 const pick = (o, keys) => { for (const k of keys) if (o && o[k] !== undefined && o[k] !== null && o[k] !== '') return o[k]; };
 const unwrap = (r) => r?.data?.data ?? r?.data ?? r?.result ?? r;
 
-// ---- Parsers: CineVibes uses { data: [...] } and { data: { downloads: [{quality, link}] } } ----
 function parseList(r) {
   const d = unwrap(r);
   const arr = Array.isArray(d) ? d : d?.results || d?.movies || d?.films || d?.items || [];
   return arr.map((x) => ({
-    // CineSubz/SinhalaSub return the full movie page URL in "slug" or "url"
     id:    pick(x, ['slug', 'url', 'id', 'film_id', '_id']),
     title: pick(x, ['title', 'name']),
     year:  pick(x, ['year', 'release_year']),
@@ -151,7 +177,6 @@ function parseLinks(raw) {
 function parseDetail(r) {
   const d = unwrap(r) || {};
   const genre = pick(d, ['genre', 'genres', 'category']);
-  // CineVibes API returns "downloads": [{ quality, link }]
   const dls = pick(d, ['downloads', 'download', 'download_links', 'downloadLinks', 'links', 'dl']) || [];
   const links = {};
   if (Array.isArray(dls)) {
@@ -187,7 +212,6 @@ async function searchAll(query) {
   }
   return groups;
 }
-// ONE call to infodl. Everything (details + all links) is kept in memory for the session.
 async function getDetail(item) {
   const site = db.getSites().find((s) => s.name === item.site);
   if (!site) throw new Error('site missing');
@@ -205,21 +229,15 @@ async function getDetail(item) {
 async function getLink(detail, quality) {
   const raw = detail.links[quality];
   if (!raw) return null;
-
-  // CineSubz: download URLs are zt-links and must be resolved first.
-  // SinhalaSub: links are already direct -> skip resolve.
   const site = db.getSites().find((s) => s.name === detail.site);
   const needsResolve = site?.resolveApi && /zt-links|cinesubz\.lk/i.test(raw);
   if (!needsResolve) return raw;
-
   try {
     const resolved = unwrap(await http_get(fill(site.resolveApi, { url: raw })));
-    const direct = typeof resolved === 'string'
-      ? resolved
-      : pick(resolved, ['url', 'link', 'download']);
+    const direct = typeof resolved === 'string' ? resolved : pick(resolved, ['url', 'link', 'download']);
     if (direct) { detail.links[quality] = direct; return direct; }
   } catch (e) { logErr('resolve', e); }
-  return raw; // fall back to the raw link if resolve fails
+  return raw;
 }
 
 // ============================================================================
@@ -239,13 +257,11 @@ function getText(m) {
   return x.conversation || x.extendedTextMessage?.text || x.imageMessage?.caption || x.videoMessage?.caption || '';
 }
 const getMentions = (m) => { const c = m.message; const x = c?.ephemeralMessage?.message || c || {}; return x.extendedTextMessage?.contextInfo?.mentionedJid || []; };
-// Owner check tolerant of @lid ids: looks at every id field Baileys may provide.
 function isOwner(m) {
   const k = m.key;
   return [k.participant, k.participantAlt, k.participantPn, k.remoteJid, k.remoteJidAlt].some((j) => j && !String(j).endsWith('@g.us') && num(j) === OWNER);
 }
 
-// send() records every group message so it can be auto-deleted later
 async function send(jid, content, opts) {
   const m = await sock.sendMessage(jid, content, opts);
   if (m?.key?.id && jid.endsWith('@g.us')) db.trackSent(jid, m.key.id);
@@ -279,7 +295,7 @@ async function sendCard(jid, d, text, extra = {}) {
 // ============================================================================
 // 5. REQUEST FLOW + QUEUE
 // ============================================================================
-const sessions = new Map(); // chat|user -> {stage, results|detail, ts}
+const sessions = new Map();
 const queue = []; let running = false;
 
 async function handleRequest(m, chat, sender, text) {
@@ -299,7 +315,6 @@ async function handleRequest(m, chat, sender, text) {
   try { groupsFound = await searchAll(text); } catch (e) { logErr('search', e); return reply(m, 'API error bro 🥺 Try again later'); }
 
   if (!groupsFound.length) {
-    // suggestions: search again with the longest word, plus matches from the uploaded cache
     const sugg = new Set(db.searchCache(text.split(/\s+/)[0]).map((x) => x.title));
     const word = text.split(/\s+/).sort((a, b) => b.length - a.length)[0];
     if (word && word.toLowerCase() !== text.toLowerCase()) { try { (await searchAll(word)).forEach((g) => g.items.slice(0, 5).forEach((i) => sugg.add(i.title))); } catch {} }
@@ -322,7 +337,7 @@ async function pickFilm(m, chat, sender, key, sess, n) {
   if (!item) return reply(m, 'Invalid number bro 🥺');
   let detail;
   try { detail = await getDetail(item); } catch (e) { logErr('detail', e); sessions.delete(key); return reply(m, 'Film details ganna beri una bro 🥺 Try again'); }
-  sessions.set(key, { stage: 'quality', detail, ts: Date.now() }); // saved ONCE: details + all links
+  sessions.set(key, { stage: 'quality', detail, ts: Date.now() });
   await sendCard(chat, detail, cardText(detail), { mentions: [] });
   await send(chat, { text: 'Quality eka thoranna bro 👇\n1. 480p\n2. 720p\n3. 1080p' });
 }
@@ -339,7 +354,7 @@ async function pickQuality(m, chat, sender, key, sess, n) {
   if (!link) return reply(m, `${quality} eka me film ekata na bro 🥺 Wena quality ekak thoranna`);
 
   sessions.delete(key);
-  db.incCount(chat, uid); // reserve the slot now (refunded if the job fails)
+  db.incCount(chat, uid);
   queue.push({ chat, sender, movieJid, detail: sess.detail, quality, link, m });
   const pos = queue.length + (running ? 1 : 0);
   if (pos > 1) await reply(m, `Bro, oyage request eka Queue eke thiyenawa. Position: ${pos} ⏳`, { mentions: [sender] });
@@ -370,7 +385,6 @@ async function processJob(job) {
   const tmp = path.join(TMP_DIR, `${Date.now()}-${String(detail.id).replace(/\W/g, '').slice(-20)}-${quality}.mp4`);
   let pm;
   try {
-    // C) already uploaded? -> do NOT download again
     if (db.getCache(cacheKey)) {
       await send(movieJid, { text: `Me film eka kalin upload karala thiyenne bro ✅\n🎬 ${detail.title} (${quality})\nRequested by ${tag}`, mentions });
       await send(chat, { text: `${tag} film eka Movie Group eke thiyenawa bro ✅`, mentions });
@@ -378,14 +392,9 @@ async function processJob(job) {
     }
     pm = await send(chat, { text: 'Downloading... 0% ⏳' }, { quoted: m });
     let ok = false;
-    for (let attempt = 0; attempt <= 2 && !ok; attempt++) { // 1 try + 2 auto retries
-      try {
-        await downloadFile(link, tmp, (p) => editMsg(chat, pm.key, `Downloading... ${p}% ⏳`));
-        ok = true;
-      } catch (e) {
-        logErr(`download attempt ${attempt + 1}`, e);
-        if (attempt < 2) await editMsg(chat, pm.key, `Download failed, retrying (${attempt + 1}/2)... 🔁`);
-      }
+    for (let attempt = 0; attempt <= 2 && !ok; attempt++) {
+      try { await downloadFile(link, tmp, (p) => editMsg(chat, pm.key, `Downloading... ${p}% ⏳`)); ok = true; }
+      catch (e) { logErr(`download attempt ${attempt + 1}`, e); if (attempt < 2) await editMsg(chat, pm.key, `Download failed, retrying (${attempt + 1}/2)... 🔁`); }
     }
     if (!ok) { db.decCount(chat, num(sender)); return editMsg(chat, pm.key, 'Download failed bro 🥺 Try again'); }
 
@@ -404,7 +413,6 @@ async function processJob(job) {
   } finally { fs.rm(tmp, { force: true }, () => {}); }
 }
 
-// Movie group: user types a film name -> answer from the upload cache
 async function handleMovieGroupText(m, chat, text) {
   if (text.length < 3 || text.length > 80) return;
   const hits = db.searchCache(text).slice(0, 5);
@@ -460,7 +468,7 @@ async function setGroupsClosed(closed, announce = true) {
   db.data.closed = closed; db.save();
   for (const jid of db.groups('request')) {
     try {
-      await sock.groupSettingUpdate(jid, closed ? 'announcement' : 'not_announcement'); // needs bot = admin
+      await sock.groupSettingUpdate(jid, closed ? 'announcement' : 'not_announcement');
       if (announce) await send(jid, { text: closed ? `🔒 Group closed bro. Open at ${fmt12(S().openTime)}` : '🔓 Group open bro! Film name eka type karanna 🎬' });
     } catch (e) { logErr('group open/close ' + jid, e); }
   }
@@ -486,7 +494,7 @@ const COMMANDS = {
   close: { owner: 1, run: async (m) => { await setGroupsClosed(true); await reply(m, 'Request Groups closed 🔒'); } },
   open: { owner: 1, run: async (m) => { await setGroupsClosed(false); await reply(m, 'Request Groups opened 🔓'); } },
 
-  restart: { owner: 1, run: async (m) => { await reply(m, `Restarting ${BOT_NAME}...`); db.saveNow(); setTimeout(() => process.exit(0), 1500); } }, // supervisor relaunches us
+  restart: { owner: 1, run: async (m) => { await reply(m, `Restarting ${BOT_NAME}...`); db.saveNow(); setTimeout(() => process.exit(0), 1500); } },
   broadcast: { owner: 1, run: async (m, a, raw) => {
     if (!raw) return reply(m, `Usage: ${PREFIX}broadcast <message>`);
     const all = [...new Set([...db.groups('request'), ...db.groups('movie')])]; let ok = 0;
@@ -527,15 +535,15 @@ function helpText() {
 async function runCommand(m, text, owner) {
   const raw = text.slice(PREFIX.length).trim();
   const [name, ...a] = raw.split(/\s+/); const cmd = COMMANDS[(name || '').toLowerCase()];
-  if (!cmd || (cmd.owner && !owner)) return; // non-owners get no response on admin commands
+  if (!cmd || (cmd.owner && !owner)) return;
   const rest = raw.slice(name.length).trim();
   await cmd.run(m, a, rest);
 }
 
 // ============================================================================
-// 7. GROUP PROTECTION (antilink / antibadword / antispam)
+// 7. GROUP PROTECTION
 // ============================================================================
-const spamLog = new Map(); // uid -> {msgs:[{t,text}], reqs:[t]}
+const spamLog = new Map();
 function spamHit(uid, kind, text) {
   const now = Date.now(); const e = spamLog.get(uid) || { msgs: [], reqs: [] }; spamLog.set(uid, e);
   e.msgs = e.msgs.filter((x) => now - x.t < 60000); e.reqs = e.reqs.filter((t) => now - t < 60000);
@@ -549,7 +557,6 @@ async function spamPunish(m, chat, sender) {
 const LINK_RE = /(https?:\/\/|www\.|chat\.whatsapp\.com\/)\S+/i;
 const delMsg = (m) => sock.sendMessage(m.key.remoteJid, { delete: m.key }).catch((e) => logErr('delete msg (is bot admin?)', e));
 
-/** returns true if the message was handled/blocked */
 async function protect(m, chat, sender, text) {
   const s = S(); const uid = num(sender);
   if (s.antispam && text && spamHit(uid, 'msg', text)) { await delMsg(m); await spamPunish(m, chat, sender); return true; }
@@ -575,7 +582,7 @@ const onMessage = safe('onMessage', async (m) => {
   const sender = isGroup ? m.key.participant || '' : chat;
   const text = getText(m).trim();
   const isCmd = text.startsWith(PREFIX);
-  if (m.key.fromMe && !isCmd) return; // never react to the bot's own messages
+  if (m.key.fromMe && !isCmd) return;
   const owner = m.key.fromMe || isOwner(m);
   if (!owner && (db.isBlocked(num(sender)) || db.isTempBlocked(num(sender)))) return;
 
@@ -596,18 +603,16 @@ const onParticipants = safe('welcome', async (ev) => {
 });
 
 // ============================================================================
-// 8. SCHEDULERS (every minute): open/close, auto-delete; daily: backup
+// 8. SCHEDULERS
 // ============================================================================
 function inClosedWindow(now, open, close) { return close > open ? now >= close || now < open : now >= close && now < open; }
 const tick = safe('tick', async () => {
   if (!sock?.user) return;
   const s = S();
-  // --- auto close / open (default 11 PM / 7 AM) ---
   if (s.autoClose) {
     const desired = inClosedWindow(nowHHMM(), s.openTime, s.closeTime);
     if (db.data.sched.lastDesired !== desired) { db.data.sched.lastDesired = desired; await setGroupsClosed(desired); }
   }
-  // --- auto delete (request groups; movie groups only if enabled) ---
   if (s.autoDelete) {
     for (const r of db.takeDueSent(s.autoDeleteHours * 3600 * 1000)) {
       const t = db.groupType(r.jid);
@@ -617,13 +622,12 @@ const tick = safe('tick', async () => {
     }
   }
   db.dropOldSent(14 * 24 * 3600 * 1000);
-  // --- daily backup + stale session cleanup ---
   try { db.backup(); } catch (e) { logErr('backup', e); }
   for (const [k, v] of sessions) if (Date.now() - v.ts > SESSION_TTL) sessions.delete(k);
 });
 
 // ============================================================================
-// 9. CONNECTION (auto-reconnect)
+// 9. CONNECTION
 // ============================================================================
 let qrMode = false, tickTimer = null;
 async function start() {
@@ -639,7 +643,7 @@ async function start() {
     if (qr) { console.log('Scan this QR with WhatsApp > Linked devices:'); qrcode.generate(qr, { small: true }); }
     if (connection === 'open') {
       console.log(`✅ ${BOT_NAME} connected as ${sock.user?.id}`);
-      if (qrMode) { qrMode = false; setTimeout(uploadSessionToMega, 5000); } // first QR login -> push session to MEGA
+      if (qrMode) { qrMode = false; setTimeout(uploadSessionToMega, 5000); }
       if (!tickTimer) tickTimer = setInterval(tick, 60 * 1000);
     }
     if (connection === 'close') {
@@ -654,7 +658,7 @@ async function start() {
   }));
 }
 
-// tiny HTTP server so Render/Railway see a healthy web service
+// HTTP health server (Render/Railway/Fly/Koyeb)
 http.createServer((_, res) => { res.writeHead(200); res.end(`${BOT_NAME} running | uptime ${fmtUptime(Date.now() - START_TIME)}`); }).listen(process.env.PORT || 3000);
 
 (async () => { await prepareSession(); await start(); })().catch((e) => { logErr('fatal start', e); process.exit(1); });
