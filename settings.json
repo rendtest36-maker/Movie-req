@@ -1,0 +1,15 @@
+{
+  "dailyLimit": 3,
+  "openTime": "07:00",
+  "closeTime": "23:00",
+  "autoClose": true,
+  "autoDelete": true,
+  "autoDeleteHours": 24,
+  "autoDeleteMovie": false,
+  "apiKey": "",
+  "antilink": false,
+  "antibadword": false,
+  "antispam": false,
+  "badWords": ["fuck", "shit", "bitch", "asshole"],
+  "welcome": true
+}

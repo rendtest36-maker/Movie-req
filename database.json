@@ -1,0 +1,16 @@
+{
+  "requestGroups": [],
+  "movieGroups": [],
+  "pairs": {},
+  "sites": [],
+  "blocked": [],
+  "tempBlocks": {},
+  "warns": {},
+  "daily": { "date": "", "counts": {} },
+  "stats": { "date": "", "requests": 0, "uploads": 0, "films": {}, "users": {} },
+  "uploadCache": {},
+  "sent": [],
+  "closed": false,
+  "sched": { "lastDesired": null },
+  "lastBackup": ""
+}
