@@ -1,0 +1,6 @@
+node_modules
+session
+tmp
+.env
+error.log
+backups
