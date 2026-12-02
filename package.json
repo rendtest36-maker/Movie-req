@@ -1,10 +1,8 @@
 {
   "name": "cmz-movie-bot",
   "version": "1.0.0",
-  "description": "Cmz Movie Bot - WhatsApp bot (Baileys) for distributing Kavidu's own films",
   "main": "index.js",
   "scripts": { "start": "node index.js" },
-  "engines": { "node": ">=18" },
   "dependencies": {
     "@whiskeysockets/baileys": "^6.7.18",
     "axios": "^1.7.7",
@@ -12,5 +10,10 @@
     "megajs": "^1.3.3",
     "pino": "^9.4.0",
     "qrcode-terminal": "^0.12.0"
+  },
+  "overrides": {
+    "@whiskeysockets/baileys": {
+      "libsignal": "npm:@whiskeysockets/libsignal-node@^2.0.1"
+    }
   }
 }
